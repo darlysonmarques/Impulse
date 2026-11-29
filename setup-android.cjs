@@ -524,4 +524,184 @@ public class NativeAlarmPlugin extends Plugin implements SensorEventListener {
                 }
             }
             JSArray alarms = call.getArray("alarms");
-    
+            StringBuilder savedIds = new StringBuilder();
+            if (alarms != null && am != null) {
+                for (int i = 0; i < alarms.length(); i++) {
+                    JSONObject obj = alarms.getJSONObject(i);
+                    int reqCode = obj.optInt("id", 1000 + i);
+                    String alarmId = obj.optString("alarmId", "native");
+                    String title = obj.optString("title", "");
+                    String time = obj.optString("time", "");
+                    long triggerAt = obj.optLong("triggerAtMillis", 0);
+                    if (triggerAt <= System.currentTimeMillis()) continue;
+
+                    Intent intent = new Intent(ctx, AlarmReceiver.class);
+                    intent.putExtra("alarm_id", alarmId);
+                    intent.putExtra("alarm_title", title);
+                    intent.putExtra("alarm_time", time);
+                    PendingIntent pi = PendingIntent.getBroadcast(ctx, reqCode, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        Intent showIntent = new Intent(ctx, AlarmActivity.class);
+                        PendingIntent showPi = PendingIntent.getActivity(ctx, reqCode, showIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                        am.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerAt, showPi), pi);
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    } else {
+                        am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                    }
+                    if (savedIds.length() > 0) savedIds.append(",");
+                    savedIds.append(reqCode);
+                }
+            }
+            prefs.edit().putString("ids", savedIds.toString()).apply();
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void setMuted(PluginCall call) {
+        boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+        AlarmForegroundService.setMutedState(getContext(), muted);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopRinging(PluginCall call) {
+        Context ctx = getContext();
+        ctx.stopService(new Intent(ctx, AlarmForegroundService.class));
+        AlarmForegroundService.isRinging = false;
+        AlarmForegroundService.isMuted = false;
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getActiveAlarm(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("ringing", AlarmForegroundService.isRinging);
+        ret.put("muted", AlarmForegroundService.isMuted);
+        ret.put("alarmId", AlarmForegroundService.activeAlarmId);
+        ret.put("title", AlarmForegroundService.activeTitle);
+        ret.put("time", AlarmForegroundService.activeTime);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void testRingNow(PluginCall call) {
+        Context ctx = getContext();
+        Intent serviceIntent = new Intent(ctx, AlarmForegroundService.class);
+        serviceIntent.putExtra("alarm_id", call.getString("alarmId", "test"));
+        serviceIntent.putExtra("alarm_title", call.getString("title", ""));
+        serviceIntent.putExtra("alarm_time", call.getString("time", ""));
+        ContextCompat.startForegroundService(ctx, serviceIntent);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void startStepSensor(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            Activity act = getActivity();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && act != null) {
+                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACTIVITY_RECOGNITION)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    ActivityCompat.requestPermissions(act, new String[]{Manifest.permission.ACTIVITY_RECOGNITION}, 701);
+                }
+            }
+            if (sensorManager == null) {
+                sensorManager = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
+            }
+            if (sensorManager != null && stepCounterSensor == null) {
+                stepCounterSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
+            }
+            if (stepCounterSensor != null && !stepListenerRegistered) {
+                stepListenerRegistered = sensorManager.registerListener(
+                    this,
+                    stepCounterSensor,
+                    SensorManager.SENSOR_DELAY_NORMAL
+                );
+            }
+            JSObject ret = new JSObject();
+            ret.put("available", stepCounterSensor != null && stepListenerRegistered);
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("available", false);
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void getSensorSteps(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("counterTotal", latestStepCounter >= 0 ? Math.round(latestStepCounter) : -1);
+        call.resolve(ret);
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (event != null && event.sensor != null && event.sensor.getType() == Sensor.TYPE_STEP_COUNTER) {
+            if (event.values != null && event.values.length > 0) {
+                latestStepCounter = event.values[0];
+            }
+        }
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+}
+`;
+
+  const mainActivityCode = `package com.apexpulse.app;
+
+import android.os.Build;
+import android.os.Bundle;
+import android.view.WindowManager;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(NativeAlarmPlugin.class);
+        super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
+        getWindow().addFlags(
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
+            WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON |
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        );
+    }
+}
+`;
+
+  fs.writeFileSync(path.join(javaDir, "AlarmReceiver.java"), receiverCode, "utf8");
+  fs.writeFileSync(path.join(javaDir, "AlarmActivity.java"), alarmActivityCode, "utf8");
+  fs.writeFileSync(path.join(javaDir, "AlarmForegroundService.java"), serviceCode, "utf8");
+  fs.writeFileSync(path.join(javaDir, "NativeAlarmPlugin.java"), pluginCode, "utf8");
+  fs.writeFileSync(path.join(javaDir, "MainActivity.java"), mainActivityCode, "utf8");
+
+  const components = [
+    '    <activity android:name=".AlarmActivity" android:exported="false" android:showWhenLocked="true" android:turnScreenOn="true" android:launchMode="singleTop" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />',
+    '    <receiver android:name=".AlarmReceiver" android:exported="false" />',
+    '    <service android:name=".AlarmForegroundService" android:exported="false" android:foregroundServiceType="mediaPlayback" />'
+  ].join("\n");
+
+  if (!xml.includes("AlarmActivity") && xml.includes("</application>")) {
+    xml = xml.replace("</application>", `${components}\n    </application>`);
+  }
+
+  if (xml.includes("<activity") && !xml.includes("android:showWhenLocked")) {
+    xml = xml.replace(
+      "<activity",
+      '<activity\n            android:showWhenLocked="true"\n            android:turnScreenOn="true"'
+    );
+  }
+
+  fs.writeFileSync(manifestPath, xml, "utf8");
+  console.log("Configuracao nativa v8 aplicada com sucesso!");
+}
