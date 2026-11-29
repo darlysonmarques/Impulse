@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import {
   Dumbbell,
@@ -27,6 +28,8 @@ import {
   Volume2,
   VolumeX
 } from 'lucide-react';
+
+const NativeAlarm = registerPlugin('NativeAlarm');
 
 const STORAGE_KEY = 'apexpulse_v1_state';
 
@@ -187,7 +190,15 @@ export default function App() {
   const audioCtxRef = useRef(null);
   const alarmIntervalRef = useRef(null);
 
-  const stopAlarmAudio = () => {
+  const isNativeAndroid = () => {
+    try {
+      return Boolean(window.Capacitor && window.Capacitor.isNativePlatform?.());
+    } catch {
+      return false;
+    }
+  };
+
+  const stopAlarmAudio = async () => {
     if (alarmIntervalRef.current) {
       clearInterval(alarmIntervalRef.current);
       alarmIntervalRef.current = null;
@@ -197,6 +208,11 @@ export default function App() {
         audioCtxRef.current.close();
       } catch (e) {}
       audioCtxRef.current = null;
+    }
+    if (isNativeAndroid()) {
+      try {
+        await NativeAlarm.stopRinging();
+      } catch (e) {}
     }
   };
 
@@ -239,20 +255,55 @@ export default function App() {
 
   useEffect(() => {
     if (ringingAlarm && !soundMuted) {
-      playBeepPattern();
+      if (!isNativeAndroid()) {
+        playBeepPattern();
+      }
       if (navigator.vibrate) {
         navigator.vibrate([400, 200, 400, 200, 600]);
       }
     } else {
       stopAlarmAudio();
     }
-    return () => stopAlarmAudio();
+    return () => {
+      if (alarmIntervalRef.current) {
+        clearInterval(alarmIntervalRef.current);
+        alarmIntervalRef.current = null;
+      }
+    };
   }, [ringingAlarm, soundMuted]);
+
+  // Verifica se o app foi aberto pelo alarme nativo tocando (tela cheia / notificação)
+  useEffect(() => {
+    const checkRingingFromNative = async () => {
+      if (!isNativeAndroid()) return;
+      try {
+        const res = await NativeAlarm.getActiveAlarm();
+        if (res && res.ringing) {
+          setSoundMuted(false);
+          setRingingAlarm({
+            id: res.alarmId || 'native',
+            label: res.title || 'Alarme ApexPulse',
+            time: res.time || '',
+            xpReward: 50
+          });
+        }
+      } catch (e) {}
+    };
+
+    checkRingingFromNative();
+    const onFocus = () => checkRingingFromNative();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, []);
 
   useEffect(() => {
     const setupNativeNotifications = async () => {
       try {
-        if (!window.Capacitor || !window.Capacitor.isNativePlatform?.()) return;
+        if (!isNativeAndroid()) return;
 
         await LocalNotifications.createChannel({
           id: 'apexpulse_alarms',
@@ -293,17 +344,13 @@ export default function App() {
     };
   }, []);
 
+  // Sincroniza o agendamento nativo (AlarmManager + AlarmForegroundService) no Android
   useEffect(() => {
     const syncNativeAlarms = async () => {
       try {
-        if (!window.Capacitor || !window.Capacitor.isNativePlatform?.()) return;
+        if (!isNativeAndroid()) return;
 
-        const pending = await LocalNotifications.getPending();
-        if (pending.notifications && pending.notifications.length > 0) {
-          await LocalNotifications.cancel({ notifications: pending.notifications });
-        }
-
-        const toSchedule = [];
+        const scheduledList = [];
         for (const al of state.alarms) {
           if (!al.enabled) continue;
           const activeDays = al.rotative
@@ -314,22 +361,19 @@ export default function App() {
 
           const nextDate = getNextOccurrence(al.time, activeDays);
           if (nextDate) {
-            toSchedule.push({
+            scheduledList.push({
               id: al.notiId || Math.floor(Math.random() * 100000),
-              title: `ApexPulse • ${al.time}`,
-              body: al.label,
-              schedule: { at: nextDate, allowWhileIdle: true },
-              channelId: 'apexpulse_alarms',
-              extra: { alarmId: al.id, time: al.time }
+              alarmId: al.id,
+              title: al.label,
+              time: al.time,
+              triggerAtMillis: nextDate.getTime()
             });
           }
         }
 
-        if (toSchedule.length > 0) {
-          await LocalNotifications.schedule({ notifications: toSchedule });
-        }
+        await NativeAlarm.syncAlarms({ alarms: scheduledList });
       } catch (e) {
-        console.error('Erro ao agendar alarmes nativos:', e);
+        console.error('Erro ao sincronizar AlarmManager nativo:', e);
       }
     };
 
@@ -595,7 +639,7 @@ export default function App() {
     setState((prev) => ({ ...prev, alarms: [...prev.alarms, alarm] }));
     setNewAlarmLabel('');
     setShowAddAlarm(false);
-    triggerToast('Alarme rotativo criado e agendado');
+    triggerToast('Alarme nativo criado e agendado');
   };
 
   const deleteAlarm = (id) => {
@@ -619,6 +663,20 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
+  const testNativeRing = async (al) => {
+    setSoundMuted(false);
+    setRingingAlarm(al);
+    if (isNativeAndroid()) {
+      try {
+        await NativeAlarm.testRingNow({
+          alarmId: al.id,
+          title: al.label,
+          time: al.time
+        });
+      } catch (e) {}
+    }
+  };
+
   const waterPercent = Math.min(100, Math.round((state.waterMl / state.waterGoal) * 100));
   const stepsPercent = Math.min(100, Math.round((state.steps / state.stepsGoal) * 100));
   const totalSets = state.exercises.reduce((acc, ex) => acc + ex.sets.length, 0);
@@ -637,7 +695,7 @@ export default function App() {
       )}
 
       {ringingAlarm && (
-        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center">
+        <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center">
           <div className="w-24 h-24 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center mb-6 animate-bounce">
             <BellRing className="w-12 h-12 text-emerald-400" />
           </div>
@@ -667,8 +725,8 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => {
-              stopAlarmAudio();
+            onClick={async () => {
+              await stopAlarmAudio();
               addXp(ringingAlarm.xpReward || 50, 'Despertar pontual');
               setRingingAlarm(null);
             }}
@@ -1279,11 +1337,8 @@ export default function App() {
 
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => {
-                          setSoundMuted(false);
-                          setRingingAlarm(al);
-                        }}
-                        title="Testar toque agora"
+                        onClick={() => testNativeRing(al)}
+                        title="Testar toque nativo agora"
                         className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
                       >
                         <Bell className="w-4 h-4" />
