@@ -1,0 +1,15 @@
+{
+  "appId": "com.apexpulse.app",
+  "appName": "ApexPulse",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "backgroundColor": "#09090B"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_icon_config_sample",
+      "iconColor": "#10B981"
+    }
+  }
+}
