@@ -42,6 +42,9 @@ jobs:
           const path = "android/app/src/main/AndroidManifest.xml";
           if (fs.existsSync(path)) {
             let xml = fs.readFileSync(path, "utf8");
+            if (!xml.includes("xmlns:tools=")) {
+              xml = xml.replace("<manifest ", "<manifest xmlns:tools=\"http://schemas.android.com/tools\" ");
+            }
             const perms = [
               "android.permission.POST_NOTIFICATIONS",
               "android.permission.SCHEDULE_EXACT_ALARM",
@@ -49,11 +52,10 @@ jobs:
               "android.permission.VIBRATE",
               "android.permission.WAKE_LOCK"
             ];
-            for (const p of perms) {
-              if (!xml.includes(p)) {
-                xml = xml.replace("<manifest ", "<manifest xmlns:tools=\"http://schemas.android.com/tools\" ");
-                xml = xml.replace("<application", `<uses-permission android:name="${p}" />\n    <application`);
-              }
+            const missing = perms.filter((p) => !xml.includes(p));
+            if (missing.length > 0) {
+              const tags = missing.map((p) => `<uses-permission android:name="${p}" />`).join("\n    ");
+              xml = xml.replace("<application", `${tags}\n    <application`);
             }
             fs.writeFileSync(path, xml, "utf8");
           }
