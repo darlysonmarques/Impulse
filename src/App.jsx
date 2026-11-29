@@ -249,7 +249,6 @@ export default function App() {
     return () => stopAlarmAudio();
   }, [ringingAlarm, soundMuted]);
 
-  // Solicita permissão de notificações nativas e configura canal de alarme no Android
   useEffect(() => {
     const setupNativeNotifications = async () => {
       try {
@@ -294,7 +293,6 @@ export default function App() {
     };
   }, []);
 
-  // Sincroniza notificações locais agendadas no Android sempre que alarmes ou semana mudarem
   useEffect(() => {
     const syncNativeAlarms = async () => {
       try {
